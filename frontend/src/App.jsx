@@ -37,6 +37,10 @@ function buildDefaultConfig(options) {
 function normalizeConfig(config, options) {
   const out = {}
   for (const opt of options) {
+    if (opt.supported === false) {
+      out[opt.key] = opt.type === 'bool' ? false : null
+      continue
+    }
     const value = config[opt.key]
     if (opt.type === 'bool') {
       out[opt.key] = Boolean(value)
@@ -172,6 +176,28 @@ export default function App() {
     return map
   }, [options])
 
+  function formatDefaultNote(opt) {
+    const unit = opt.unit ? ` ${opt.unit}` : ''
+    const hasDefault = opt.default_5600u !== null && opt.default_5600u !== undefined
+    const value = hasDefault ? opt.default_5600u : opt.estimate_5600u
+    let valueText = '—'
+    if (opt.type === 'bool') {
+      valueText = value ? 'Enabled' : 'Disabled'
+    } else if (value !== null && value !== undefined) {
+      valueText = `${value}${unit}`
+    }
+    if (hasDefault) {
+      return { text: `Default (5600U): ${valueText}`, unknown: false }
+    }
+    if (value !== null && value !== undefined) {
+      return {
+        text: `Default (5600U): unknown (safe estimate ${valueText})`,
+        unknown: true
+      }
+    }
+    return { text: 'Default (5600U): unknown', unknown: true }
+  }
+
   function formatEntry(key, value) {
     const meta = labelMap[key]
     const label = meta?.label || key
@@ -232,6 +258,15 @@ export default function App() {
     setConfig((prev) => ({ ...prev, [key]: value }))
   }
 
+  function mergeUnsupported(nextKeys) {
+    if (!nextKeys || nextKeys.length === 0) return
+    setOptions((prev) =>
+      prev.map((opt) =>
+        nextKeys.includes(opt.key) ? { ...opt, supported: false } : opt
+      )
+    )
+  }
+
   async function refreshProfiles() {
     const data = await fetchJson('/api/profiles')
     setProfiles(data)
@@ -255,6 +290,11 @@ export default function App() {
       } else {
         const warnings = data?.warnings || []
         setApplyWarnings(warnings)
+        if (data?.unsupported?.length) {
+          mergeUnsupported(data.unsupported)
+        } else if (data?.rejected?.length) {
+          mergeUnsupported(data.rejected)
+        }
         if (warnings.length > 0) {
           setStatus({ type: 'warn', message: 'Applied with warnings.' })
         } else {
@@ -347,6 +387,11 @@ export default function App() {
       const data = await fetchJson(`/api/profiles/${profileId}/apply`, { method: 'POST' })
       const warnings = data?.warnings || []
       setApplyWarnings(warnings)
+      if (data?.unsupported?.length) {
+        mergeUnsupported(data.unsupported)
+      } else if (data?.rejected?.length) {
+        mergeUnsupported(data.rejected)
+      }
       if (warnings.length > 0) {
         setStatus({ type: 'warn', message: 'Profile applied with warnings.' })
       } else {
@@ -482,16 +527,37 @@ export default function App() {
                 <h3>{group}</h3>
                 <div className="grid">
                   {opts.map((opt) => (
-                    <label key={opt.key} className={`field ${opt.type === 'bool' ? 'toggle' : ''}`}>
+                    (() => {
+                      const defaultNote = formatDefaultNote(opt)
+                      const labelUnknown = defaultNote.unknown
+                      return (
+                    <label
+                      key={opt.key}
+                      className={`field ${opt.type === 'bool' ? 'toggle' : ''} ${opt.supported === false ? 'unsupported' : ''}`}
+                    >
                       <span>
-                        {opt.label}
+                        <strong className={`label-text ${labelUnknown ? 'unknown-default' : ''}`}>
+                          {opt.label}
+                        </strong>
                         {opt.unit ? <em>{opt.unit}</em> : null}
+                        <span className="info-wrap">
+                          <button className="info-button" type="button" aria-label={`${opt.label} info`}>i</button>
+                          <span className="info-tooltip">
+                            <span className="tooltip-title">{opt.label}</span>
+                            <span className="tooltip-body">{opt.description || 'No description available.'}</span>
+                            <span className={`tooltip-default ${labelUnknown ? 'unknown' : ''}`}>
+                              {defaultNote.text}
+                            </span>
+                          </span>
+                        </span>
+                        {opt.supported === false ? <em className="unsupported-badge">Unsupported</em> : null}
                       </span>
                       {opt.type === 'bool' ? (
                         <input
                           type="checkbox"
                           checked={Boolean(config[opt.key])}
                           onChange={(e) => updateField(opt.key, e.target.checked)}
+                          disabled={opt.supported === false}
                         />
                       ) : (
                         <input
@@ -499,10 +565,13 @@ export default function App() {
                           inputMode="numeric"
                           value={config[opt.key] ?? ''}
                           onChange={(e) => updateField(opt.key, e.target.value)}
-                          placeholder="—"
+                          placeholder={opt.supported === false ? 'Unsupported' : '—'}
+                          disabled={opt.supported === false}
                         />
                       )}
                     </label>
+                      )
+                    })()
                   ))}
                 </div>
               </div>

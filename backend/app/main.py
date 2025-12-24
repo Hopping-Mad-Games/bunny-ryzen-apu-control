@@ -48,6 +48,20 @@ def _is_empty_config(config: dict | None) -> bool:
             return False
     return True
 
+
+def _get_unsupported_options() -> set[str]:
+    raw = get_state("unsupported_options")
+    if not raw:
+        return set()
+    try:
+        return set(json.loads(raw))
+    except json.JSONDecodeError:
+        return set()
+
+
+def _set_unsupported_options(keys: set[str]) -> None:
+    set_state("unsupported_options", json.dumps(sorted(keys)))
+
 app = FastAPI(title="Bunny Ryzen APU Control")
 
 app.add_middleware(
@@ -71,7 +85,13 @@ def health() -> HealthOut:
 
 @app.get("/api/options")
 def options() -> dict:
-    return {"options": OPTION_META}
+    unsupported = _get_unsupported_options()
+    enriched = []
+    for opt in OPTION_META:
+        entry = dict(opt)
+        entry["supported"] = opt["key"] not in unsupported
+        enriched.append(entry)
+    return {"options": enriched}
 
 
 @app.get("/api/telemetry")
@@ -125,15 +145,16 @@ def set_app_state(payload: StateUpdate) -> dict:
 
 @app.post("/api/apply")
 def apply_config(req: ApplyRequest) -> dict:
+    unsupported = _get_unsupported_options()
     if req.dry_run:
         try:
-            preview = command_preview(req.config)
+            preview = command_preview(req.config, unsupported)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
         return {"dry_run": True, "command": preview}
 
     try:
-        code, out, err, cmd = run_ryzenadj(req.config)
+        code, out, err, cmd = run_ryzenadj(req.config, unsupported)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
@@ -141,13 +162,21 @@ def apply_config(req: ApplyRequest) -> dict:
         raise HTTPException(status_code=500, detail={"command": cmd, "stdout": out, "stderr": err})
 
     warnings, rejected = parse_apply_warnings(out, err)
-    applied_config = req.config.model_dump()
     if rejected:
-        applied_config = apply_rejections(applied_config, rejected)
+        unsupported = unsupported.union(rejected)
+        _set_unsupported_options(unsupported)
+    applied_config = apply_rejections(req.config.model_dump(), unsupported)
 
     set_state("last_applied_config", json.dumps(applied_config))
     set_state("draft_config", json.dumps(req.config.model_dump()))
-    return {"command": cmd, "stdout": out, "stderr": err, "warnings": warnings, "rejected": list(rejected)}
+    return {
+        "command": cmd,
+        "stdout": out,
+        "stderr": err,
+        "warnings": warnings,
+        "rejected": list(rejected),
+        "unsupported": sorted(unsupported),
+    }
 
 
 @app.get("/api/profiles", response_model=list[ProfileOut])
@@ -202,19 +231,28 @@ def profiles_apply(profile_id: int) -> dict:
     if not row:
         raise HTTPException(status_code=404, detail="Profile not found")
     config = RyzenAdjConfig(**json.loads(row["config_json"]))
+    unsupported = _get_unsupported_options()
     try:
-        code, out, err, cmd = run_ryzenadj(config)
+        code, out, err, cmd = run_ryzenadj(config, unsupported)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     if code != 0:
         raise HTTPException(status_code=500, detail={"command": cmd, "stdout": out, "stderr": err})
 
     warnings, rejected = parse_apply_warnings(out, err)
-    applied_config = config.model_dump()
     if rejected:
-        applied_config = apply_rejections(applied_config, rejected)
+        unsupported = unsupported.union(rejected)
+        _set_unsupported_options(unsupported)
+    applied_config = apply_rejections(config.model_dump(), unsupported)
 
     set_state("last_applied_config", json.dumps(applied_config))
     set_state("draft_config", json.dumps(config.model_dump()))
     set_state("last_profile_id", str(profile_id))
-    return {"command": cmd, "stdout": out, "stderr": err, "warnings": warnings, "rejected": list(rejected)}
+    return {
+        "command": cmd,
+        "stdout": out,
+        "stderr": err,
+        "warnings": warnings,
+        "rejected": list(rejected),
+        "unsupported": sorted(unsupported),
+    }
