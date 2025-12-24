@@ -1,0 +1,28 @@
+services:
+  backend:
+    build: ./backend
+    ports:
+      - "8000:8000"
+    restart: unless-stopped
+    environment:
+      - RYZEN_DB_PATH=/data/app.db
+    volumes:
+      - ./data:/data
+      - /usr/bin/ryzenadj:/usr/bin/ryzenadj:ro
+      - /usr/lib/libryzenadj.so:/usr/lib/libryzenadj.so:ro
+      - /dev:/dev
+      - /sys:/sys
+    privileged: true
+    cap_add:
+      - SYS_RAWIO
+
+  frontend:
+    build:
+      context: ./frontend
+      args:
+        VITE_API_BASE: http://localhost:8000
+    ports:
+      - "5173:80"
+    restart: unless-stopped
+    depends_on:
+      - backend
